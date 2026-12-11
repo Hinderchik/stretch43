@@ -1,0 +1,29 @@
+# Gradle
+.gradle/
+build/
+app/build/
+local.properties
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Android Studio / IntelliJ
+.idea/
+*.iml
+*.ipr
+*.iws
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Локальные артефакты исследования прошивки
+decompiled/
+svc/
+services.jar
+*.log
+
+# Подписанные APK и keystore
+*.jks
+*.keystore
+*.apk
