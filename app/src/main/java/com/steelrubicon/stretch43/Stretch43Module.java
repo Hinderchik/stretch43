@@ -29,11 +29,14 @@ import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam;
 
 /**
- * Stretch 4:3, версия 3.2 (Android 14–17).
+ * Stretch 4:3, версия 3.3 (Android 14–17).
  *
  * 1) Убирает чёрные полосы: подменяет displayRect в
  *    DisplayDevice#setProjectionLocked / LogicalDisplay#configureDisplayLocked,
- *    растягивая логический кадр на всю физическую панель.
+ *    растягивая логический кадр на всю физическую панель. То же самое
+ *    прокидывается на виртуальные дисплеи-зеркала (запись экрана через
+ *    MediaProjection): пока включён модуль и игра на переднем плане,
+ *    видео записчика растянуто без полос в том же стиле, что и экран.
  *
  * 2) Профили игр: пока приложение из списка находится на переднем плане,
  *    модуль выставляет выбранное разрешение через
@@ -66,6 +69,8 @@ public final class Stretch43Module implements IXposedHookLoadPackage {
     private static final String CONFIG_URI = "content://com.steelrubicon.stretch43.config/config";
 
     private static final int TYPE_INTERNAL = 1;
+    /** DisplayDeviceInfo.TYPE_VIRTUAL — зеркало записи экрана (MediaProjection). */
+    private static final int TYPE_VIRTUAL = 3;
     /** Задержка перед откатом: короткие переключения внутри игры не сбрасывают профиль. */
     private static final long RESTORE_DELAY_MS = 900L;
     /** Не чаще одного запроса настроек в это окно (мс). */
@@ -127,7 +132,7 @@ public final class Stretch43Module implements IXposedHookLoadPackage {
         sHandler = new Handler(Looper.getMainLooper());
 
         XposedBridge.log(TAG + "android " + Build.VERSION.RELEASE
-                + " (SDK " + Build.VERSION.SDK_INT + "), установка хуков v3.2");
+                + " (SDK " + Build.VERSION.SDK_INT + "), установка хуков v3.3");
 
         hookSetProjectionLocked(lpparam.classLoader);
         hookLogicalDisplayConfigure(lpparam.classLoader);
@@ -162,8 +167,20 @@ public final class Stretch43Module implements IXposedHookLoadPackage {
                                     return;
                                 }
                                 int type = XposedHelpers.getIntField(deviceInfo, "type");
-                                if (type != TYPE_INTERNAL) {
+                                if (type != TYPE_INTERNAL && type != TYPE_VIRTUAL) {
                                     return;
+                                }
+                                if (type == TYPE_VIRTUAL) {
+                                    // Виртуальный дисплей (запись экрана / зеркало):
+                                    // растягиваем только пока модуль включён и игра
+                                    // из списка на переднем плане — иначе записчик
+                                    // снимал бы стандартное «вписывание с полями».
+                                    Config cfg = sConfig;
+                                    String pkg = sTopPackage;
+                                    if (cfg == null || !cfg.enabled
+                                            || pkg == null || !cfg.pkgs.contains(pkg)) {
+                                        return;
+                                    }
                                 }
 
                                 int physicalW = XposedHelpers.getIntField(deviceInfo, "width");

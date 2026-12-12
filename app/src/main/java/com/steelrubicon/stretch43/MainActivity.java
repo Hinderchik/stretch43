@@ -199,7 +199,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView version = new TextView(this);
-        version.setText("3.2");
+        version.setText("3.3");
         version.setTextSize(11);
         version.setTextColor(TEXT_MUTED);
         version.setGravity(Gravity.CENTER);
