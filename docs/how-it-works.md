@@ -78,7 +78,9 @@ displayContent.reconfigureDisplayLocked();
 read-only `ContentProvider`:
 
 - приложение сохраняет JSON в **device-protected storage**
-  (`createDeviceProtectedStorageContext()`);
+  (`createDeviceProtectedStorageContext()`); в Android 16 файл физически лежит
+  в `/data/misc/apexdata/<uuid>/prefs/<пакет>/stretch43.xml`, но провайдер
+  абстрагирует путь и хуки его не знают;
 - `ConfigProvider` объявлен `android:directBootAware="true"` — отвечает даже до
   первой разблокировки;
 - `system_server` забирает JSON через `ContentResolver.query(...)`:

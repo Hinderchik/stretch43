@@ -27,7 +27,7 @@ import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam;
 
 /**
- * Stretch 4:3, версия 2.1.
+ * Stretch 4:3, версия 3.0 (Android 14–16).
  *
  * 1) Убирает чёрные полосы: подменяет displayRect в
  *    DisplayDevice#setProjectionLocked / LogicalDisplay#configureDisplayLocked,
@@ -99,7 +99,7 @@ public final class Stretch43Module implements IXposedHookLoadPackage {
         sHandler = new Handler(Looper.getMainLooper());
 
         XposedBridge.log(TAG + "android " + Build.VERSION.RELEASE
-                + " (SDK " + Build.VERSION.SDK_INT + "), установка хуков v2.1");
+                + " (SDK " + Build.VERSION.SDK_INT + "), установка хуков v3.0");
 
         hookSetProjectionLocked(lpparam.classLoader);
         hookLogicalDisplayConfigure(lpparam.classLoader);
