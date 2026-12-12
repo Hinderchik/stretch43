@@ -1,10 +1,10 @@
 # Stretch43
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Android 14–16](https://img.shields.io/badge/Android-14%E2%80%9316-3ddc84.svg)](https://developer.android.com/about/versions/16)
+[![Android 14–17](https://img.shields.io/badge/Android-14%E2%80%9317-3ddc84.svg)](https://developer.android.com/about/versions/16)
 [![LSPosed](https://img.shields.io/badge/LSPosed-API%2082-4a90e2.svg)](https://github.com/JingMatrix/LSPosed)
 
-Xposed/LSPosed-модуль для Android 14–16, который убирает чёрные полосы
+Xposed/LSPosed-модуль для Android 14–17, который убирает чёрные полосы
 (letterbox/pillarbox) при нестандартном логическом разрешении дисплея и умеет
 включать выбранное разрешение **только для выбранных игр**.
 
@@ -22,6 +22,10 @@ Xposed/LSPosed-модуль для Android 14–16, который убирае�
   чёрные поля исчезают и при `wm size`, и при смене разрешения профилем.
 - **Профили игр.** Список пакетов + целевое разрешение. Пока игра на переднем
   плане — разрешение включено, при выходе автоматически возвращается исходное.
+- **Альбомная ориентация в играх.** Пока отмеченная игра на переднем плане,
+  дисплей принудительно переводится в альбомную ориентацию (270°); при выходе
+  возвращается прежний режим (авто/ручной) и поворот. Тумблер «Ориентация
+  экрана» в приложении; работает независимо от растяжения.
 - **Настройки в приложении.** Тумблер, W×H (портретная база, как у `wm size`),
   пресеты 4:3 / 16:9 / 16:10 / «Панель», поиск по играм и чек-лист установленных
   приложений с иконками.
@@ -37,7 +41,7 @@ Xposed/LSPosed-модуль для Android 14–16, который убирае�
 
 ## Требования
 
-- Android 14–16 (AOSP-подобная прошивка) — подробности в разделе
+- Android 14–17 (AOSP-подобная прошивка) — подробности в разделе
   [«Совместимость»](#совместимость);
 - root (Magisk / KernelSU) и LSPosed (Zygisk), включая Vector/LSPosed 2.x;
 - Xposed API 82 (используется только при сборке, `compileOnly`).
@@ -97,6 +101,7 @@ APK появится в `app/build/outputs/apk/debug/app-debug.apk`.
 | Растяжение на всю панель | `DisplayDevice#setProjectionLocked` (основной) и `LogicalDisplay#configureDisplayLocked` (страховка) |
 | Определение активной игры | `ActivityTaskSupervisor#updateTopResumedActivityIfNeeded` → `mTopResumedActivity.packageName` |
 | Смена разрешения | `DisplayContent#updateBaseDisplayMetrics` + `reconfigureDisplayLocked()` |
+| Фиксация ориентации | `DisplayContent#getDisplayRotation()` → `DisplayRotation#setUserRotation(mode=1 [ручной], rotation=270°)` под глобальным локом WMS (то же, что `WindowManager#freezeRotation`) |
 
 Подробный разбор — в [docs/how-it-works.md](docs/how-it-works.md).
 
@@ -117,6 +122,12 @@ adb shell dumpsys display | grep mViewports
 # профиль: открыть игру и посмотреть лог
 adb shell su -c 'grep -h Stretch43 /data/adb/lspd/log/*' | tail
 # "профиль включён: 1200x1600 для <пакет>"
+
+# фиксация ориентации: включить тумблер, открыть игру
+adb shell settings get system user_rotation        # должно стать 3
+adb shell settings get system accelerometer_rotation # должно стать 0
+# лог: "поворот зафиксирован в альбомный (270°) для <пакет>"
+# после выхода из игры: "поворот разблокирован, возвращён режим …"
 ```
 
 ## Совместимость
@@ -127,13 +138,14 @@ adb shell su -c 'grep -h Stretch43 /data/adb/lspd/log/*' | tail
 |---|---|---|---|
 | DerpFest | 14 | 1.9.2 | хуки найдены (`методов 1`), растяжение и профили работают, интерфейс проверен |
 | DerpFest 16.2, GSI `BP4A.251205.006` (SDK 36) | 16 | 2.2.2 (Vector) + Zygisk Next 1.5.3 | всё то же: хуки, растяжение при `wm size`, включение/откат профиля, `wm size` остаётся физическим |
+| GSI `BP4A.251205.006` (SDK 37) | 17 | 2.2.2 (Vector) + Zygisk Next 1.5.3 | хуки найдены (`методов 1`), растяжение и профили работают |
 
 На Android 16 отдельно проверено, что сигнатуры `setProjectionLocked`,
 `configureDisplayLocked`, `updateTopResumedActivityIfNeeded`,
 `updateBaseDisplayMetrics` и `reconfigureDisplayLocked` не изменились, а
 `configureDisplayLocked` по-прежнему вызывает `setProjectionLocked`.
 
-Ожидается на большинстве AOSP-подобных Android 14–16 (Pixel, LineageOS,
+Ожидается на большинстве AOSP-подобных Android 14–17 (Pixel, LineageOS,
 crDroid, EvolutionX, GSI): используемые классы и сигнатуры там стандартные.
 
 Возможные проблемы на других прошивках:

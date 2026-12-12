@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Сборка отладочного APK модуля Stretch 4:3.
-# Требуется JDK 17 (AGP 8.5.x не поддерживает JDK 27) и Android SDK с platform 34.
+# Требуется JDK 17 (AGP 8.5.x не поддерживает JDK 27) и Android SDK (platform 34, build-tools 34.0.0).
 set -euo pipefail
 
 # При необходимости поправьте пути под свою машину:
-export JAVA_HOME="${JAVA_HOME:-/tmp/opencode/tools/jdk}"
-export ANDROID_HOME="${ANDROID_HOME:-/tmp/opencode/tools/sdk}"
+export JAVA_HOME="${JAVA_HOME:-$HOME/.local/jdk/jdk-17.0.2}"
+export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
 export PATH="$JAVA_HOME/bin:$PATH"
 
 if [ ! -x "$JAVA_HOME/bin/java" ]; then

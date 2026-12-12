@@ -27,7 +27,7 @@ import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam;
 
 /**
- * Stretch 4:3, версия 3.0 (Android 14–16).
+ * Stretch 4:3, версия 3.1 (Android 14–17).
  *
  * 1) Убирает чёрные полосы: подменяет displayRect в
  *    DisplayDevice#setProjectionLocked / LogicalDisplay#configureDisplayLocked,
@@ -39,8 +39,16 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam;
  *    (тот же путь, что и у "wm size", но без сохранения в Settings.Global).
  *    Когда игра уходит с переднего плана — возвращает исходный размер.
  *
- * Список игр и разрешение хранятся в приложении модуля (device-protected
- * storage) и читаются здесь через экспортированный ContentProvider.
+ * 3) Фиксация поворота: пока отмеченная игра на переднем плане, дисплей
+ *    принудительно переводится в альбомную ориентацию (270°) через
+ *    DisplayRotation#setUserRotation (ручной режим) — то же самое, что
+ *    делает публичный API WindowManager#freezeRotation.
+ *    При выходе из игры дисплей возвращается в прежнее состояние
+ *    (mode/rotation), действовавшее до запуска.
+ *
+ * Список игр, разрешение и флаг фиксации поворота хранятся в приложении
+ * модуля (device-protected storage) и читаются здесь через экспортированный
+ * ContentProvider.
  */
 public final class Stretch43Module implements IXposedHookLoadPackage {
 
@@ -74,6 +82,15 @@ public final class Stretch43Module implements IXposedHookLoadPackage {
     private static int sAppliedW = 0;
     private static int sAppliedH = 0;
 
+    // ---- состояние фиксации поворота ----
+    /** Surface.ROTATION_270 — альбомная ориентация. */
+    private static final int ROTATION_LANDSCAPE = 3;
+    /** ROTATION_MODE_FIXED: 0 = авто, 1 = ручной (замороженный) режим. */
+    private static final int ROTATION_MODE_FIXED = 1;
+    private static boolean sRotationFixed = false;
+    private static int sPrevRotationMode = 0;
+    private static int sPrevUserRotation = 0;
+
     private static int sBaseW = 0;
     private static int sBaseH = 0;
     private static int sBaseDensity = 0;
@@ -99,7 +116,7 @@ public final class Stretch43Module implements IXposedHookLoadPackage {
         sHandler = new Handler(Looper.getMainLooper());
 
         XposedBridge.log(TAG + "android " + Build.VERSION.RELEASE
-                + " (SDK " + Build.VERSION.SDK_INT + "), установка хуков v3.0");
+                + " (SDK " + Build.VERSION.SDK_INT + "), установка хуков v3.1");
 
         hookSetProjectionLocked(lpparam.classLoader);
         hookLogicalDisplayConfigure(lpparam.classLoader);
@@ -317,11 +334,12 @@ public final class Stretch43Module implements IXposedHookLoadPackage {
         requestConfigRefresh(false);
 
         Config cfg = sConfig;
-        boolean want = cfg.enabled && cfg.pkgs.contains(pkg);
+        boolean inGame = cfg.pkgs.contains(pkg);
+        boolean want = (cfg.enabled && inGame) || (cfg.fixRotation && inGame);
         if (want) {
             sHandler.removeCallbacks(sSyncRunnable);
             sHandler.post(sSyncRunnable);
-        } else if (sProfileApplied) {
+        } else if (sProfileApplied || sRotationFixed) {
             // небольшая задержка: системные диалоги/сплэш не должны сбрасывать профиль
             sHandler.removeCallbacks(sSyncRunnable);
             sHandler.postDelayed(sSyncRunnable, RESTORE_DELAY_MS);
@@ -336,7 +354,8 @@ public final class Stretch43Module implements IXposedHookLoadPackage {
             synchronized (sGlobalLock) {
                 Config cfg = sConfig;
                 String pkg = sTopPackage;
-                boolean want = cfg.enabled && pkg != null && cfg.pkgs.contains(pkg);
+                boolean inGame = pkg != null && cfg.pkgs.contains(pkg);
+                boolean want = cfg.enabled && inGame;
 
                 if (want) {
                     if (!sProfileApplied || sAppliedW != cfg.w || sAppliedH != cfg.h) {
@@ -344,6 +363,15 @@ public final class Stretch43Module implements IXposedHookLoadPackage {
                     }
                 } else if (sProfileApplied) {
                     restoreProfile();
+                }
+
+                // Фиксация поворота работает независимо от растяжения:
+                // нужна только отмеченная игра на экране и включённый флаг.
+                boolean wantFix = cfg.fixRotation && inGame;
+                if (wantFix && !sRotationFixed) {
+                    fixLandscapeRotation();
+                } else if (!wantFix && sRotationFixed) {
+                    releaseLandscapeRotation();
                 }
             }
         } catch (Throwable t) {
@@ -400,7 +428,63 @@ public final class Stretch43Module implements IXposedHookLoadPackage {
     }
 
     // =====================================================================
-    // 3) Чтение конфигурации из приложения модуля
+    // 3) Фиксация поворота в альбомную ориентацию
+    // =====================================================================
+
+    /**
+     * Переводит дисплей в ручной режим с поворотом 270° (альбомная).
+     * Сохраняет прежний режим/поворот для отката. Вызывается под
+     * глобальным локом WMS — так же, как WMS сам в
+     * freezeDisplayRotation → DisplayContent#getDisplayRotation().
+     */
+    private static void fixLandscapeRotation() {
+        try {
+            Object dr = displayRotation();
+            if (dr == null) {
+                return;
+            }
+            sPrevRotationMode = ((Number) XposedHelpers.callMethod(
+                    dr, "getUserRotationMode")).intValue();
+            sPrevUserRotation = ((Number) XposedHelpers.callMethod(
+                    dr, "getUserRotation")).intValue();
+            XposedHelpers.callMethod(dr, "setUserRotation",
+                    ROTATION_MODE_FIXED, ROTATION_LANDSCAPE);
+            sRotationFixed = true;
+            XposedBridge.log(TAG + "поворот зафиксирован в альбомный (270°) для "
+                    + sTopPackage + " (было: mode=" + sPrevRotationMode
+                    + ", rot=" + sPrevUserRotation + ")");
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + "fixLandscapeRotation: " + t);
+        }
+    }
+
+    /** Возвращает режим и поворот, действовавшие до запуска игры. */
+    private static void releaseLandscapeRotation() {
+        try {
+            Object dr = displayRotation();
+            if (dr != null) {
+                XposedHelpers.callMethod(dr, "setUserRotation",
+                        sPrevRotationMode, sPrevUserRotation);
+            }
+            sRotationFixed = false;
+            XposedBridge.log(TAG + "поворот разблокирован, возвращён режим "
+                    + sPrevRotationMode + ", поворот " + sPrevUserRotation);
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + "releaseLandscapeRotation: " + t);
+        }
+    }
+
+    /** DisplayRotation дисплея 0 (вызывать только под глобальным локом). */
+    private static Object displayRotation() {
+        Object dc = defaultDisplayContent();
+        if (dc == null) {
+            return null;
+        }
+        return XposedHelpers.callMethod(dc, "getDisplayRotation");
+    }
+
+    // =====================================================================
+    // 4) Чтение конфигурации из приложения модуля
     // =====================================================================
     private static void startConfigSync(final Context ctx) {
         synchronized (Stretch43Module.class) {
@@ -451,7 +535,8 @@ public final class Stretch43Module implements IXposedHookLoadPackage {
                         sConfig = Config.parse(json);
                         XposedBridge.log(TAG + "конфиг обновлён: enabled=" + sConfig.enabled
                                 + ", " + sConfig.w + "x" + sConfig.h
-                                + ", игр: " + sConfig.pkgs.size());
+                                + ", игр: " + sConfig.pkgs.size()
+                                + ", фикс: " + (sConfig.fixRotation ? "вкл" : "выкл"));
                         sHandler.post(sSyncRunnable);
                     }
                 } catch (Throwable t) {
@@ -513,18 +598,21 @@ public final class Stretch43Module implements IXposedHookLoadPackage {
 
     /** Конфиг из приложения. */
     static final class Config {
-        static final Config EMPTY = new Config(false, 1200, 1600, Collections.<String>emptySet());
+        static final Config EMPTY = new Config(
+                false, 1200, 1600, Collections.<String>emptySet(), false);
 
         final boolean enabled;
         final int w;
         final int h;
         final Set<String> pkgs;
+        final boolean fixRotation;
 
-        Config(boolean enabled, int w, int h, Set<String> pkgs) {
+        Config(boolean enabled, int w, int h, Set<String> pkgs, boolean fixRotation) {
             this.enabled = enabled;
             this.w = w;
             this.h = h;
             this.pkgs = pkgs;
+            this.fixRotation = fixRotation;
         }
 
         static Config parse(String json) {
@@ -535,6 +623,7 @@ public final class Stretch43Module implements IXposedHookLoadPackage {
                 int h = o.optInt("h", 1600);
                 w = Math.max(200, Math.min(10000, w));
                 h = Math.max(200, Math.min(10000, h));
+                boolean fixRotation = o.optBoolean("fix_rotation", false);
                 Set<String> set = new HashSet<>();
                 JSONArray arr = o.optJSONArray("pkgs");
                 if (arr != null) {
@@ -545,7 +634,7 @@ public final class Stretch43Module implements IXposedHookLoadPackage {
                         }
                     }
                 }
-                return new Config(enabled, w, h, set);
+                return new Config(enabled, w, h, set, fixRotation);
             } catch (Throwable t) {
                 return EMPTY;
             }

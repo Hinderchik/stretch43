@@ -70,6 +70,7 @@ public class MainActivity extends Activity {
     private SharedPreferences prefs;
 
     private Switch swEnabled;
+    private Switch swFixRotation;
     private EditText etW;
     private EditText etH;
     private EditText etSearch;
@@ -133,6 +134,8 @@ public class MainActivity extends Activity {
 
         content.addView(buildProfileCard());
         content.addView(space(12));
+        content.addView(buildRotationCard());
+        content.addView(space(12));
         content.addView(buildResolutionCard());
         content.addView(space(12));
         content.addView(buildGamesCard());
@@ -191,7 +194,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView version = new TextView(this);
-        version.setText("3.0");
+        version.setText("3.1");
         version.setTextSize(11);
         version.setTextColor(TEXT_MUTED);
         version.setGravity(Gravity.CENTER);
@@ -230,6 +233,41 @@ public class MainActivity extends Activity {
         swEnabled.setThumbTintList(ColorStateList.valueOf(ACCENT));
         swEnabled.setTrackTintList(ColorStateList.valueOf(0xFF3A4552));
         row.addView(swEnabled);
+
+        card.addView(row);
+        return card;
+    }
+
+    private View buildRotationCard() {
+        LinearLayout card = card();
+        card.addView(sectionLabel("ОРИЕНТАЦИЯ ЭКРАНА"));
+        card.addView(space(12));
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+
+        LinearLayout text = new LinearLayout(this);
+        text.setOrientation(LinearLayout.VERTICAL);
+        TextView t = new TextView(this);
+        t.setText("Альбомная при игре");
+        t.setTextSize(16);
+        t.setTextColor(TEXT_PRIMARY);
+        text.addView(t);
+        TextView s = new TextView(this);
+        s.setText("Пока отмеченная игра на экране — дисплей принудительно в альбомной ориентации; при выходе возвращается прежний режим");
+        s.setTextSize(12);
+        s.setTextColor(TEXT_SECONDARY);
+        s.setPadding(0, dp(3), dp(12), 0);
+        text.addView(s);
+        row.addView(text, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        swFixRotation = new Switch(this);
+        swFixRotation.setShowText(false);
+        swFixRotation.setThumbTintList(ColorStateList.valueOf(ACCENT));
+        swFixRotation.setTrackTintList(ColorStateList.valueOf(0xFF3A4552));
+        row.addView(swFixRotation);
 
         card.addView(row);
         return card;
@@ -623,6 +661,7 @@ public class MainActivity extends Activity {
                 }
             }
             swEnabled.setChecked(enabled);
+            swFixRotation.setChecked(o.optBoolean("fix_rotation", false));
             etW.setText(String.valueOf(w));
             etH.setText(String.valueOf(h));
             for (Row row : rows) {
@@ -646,6 +685,7 @@ public class MainActivity extends Activity {
         try {
             JSONObject o = new JSONObject();
             o.put("enabled", swEnabled.isChecked());
+            o.put("fix_rotation", swFixRotation.isChecked());
             o.put("w", w);
             o.put("h", h);
             JSONArray arr = new JSONArray();
