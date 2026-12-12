@@ -17,7 +17,9 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
@@ -27,7 +29,7 @@ import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam;
 
 /**
- * Stretch 4:3, версия 3.1 (Android 14–17).
+ * Stretch 4:3, версия 3.2 (Android 14–17).
  *
  * 1) Убирает чёрные полосы: подменяет displayRect в
  *    DisplayDevice#setProjectionLocked / LogicalDisplay#configureDisplayLocked,
@@ -38,17 +40,21 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam;
  *    DisplayContent#updateBaseDisplayMetrics + reconfigureDisplayLocked
  *    (тот же путь, что и у "wm size", но без сохранения в Settings.Global).
  *    Когда игра уходит с переднего плана — возвращает исходный размер.
+ *    Для каждой игры можно задать своё разрешение (per-game профиль):
+ *    у одной игры — 4:3, у другой — 16:10, у третьей — родная 20:9.
+ *    Флаг "подгонять DPI пропорционально" масштабирует density в той же
+ *    пропорции, в которой растёт ширина, — интерфейс не мельчает.
  *
  * 3) Фиксация поворота: пока отмеченная игра на переднем плане, дисплей
- *    принудительно переводится в альбомную ориентацию (270°) через
- *    DisplayRotation#setUserRotation (ручной режим) — то же самое, что
- *    делает публичный API WindowManager#freezeRotation.
- *    При выходе из игры дисплей возвращается в прежнее состояние
- *    (mode/rotation), действовавшее до запуска.
+ *    принудительно переводится в альбомную ориентацию (90° или 270°,
+ *    сторона настраивается) через DisplayRotation#setUserRotation (ручной
+ *    режим) — то же самое, что делает публичный API
+ *    WindowManager#freezeRotation. При выходе из игры дисплей возвращается
+ *    в прежнее состояние (mode/rotation), действовавшее до запуска.
  *
- * Список игр, разрешение и флаг фиксации поворота хранятся в приложении
- * модуля (device-protected storage) и читаются здесь через экспортированный
- * ContentProvider.
+ * Список игр, разрешения (общее и per-game), флаги DPI и фиксации поворота
+ * хранятся в приложении модуля (device-protected storage) и читаются здесь
+ * через экспортированный ContentProvider.
  */
 public final class Stretch43Module implements IXposedHookLoadPackage {
 
@@ -81,13 +87,18 @@ public final class Stretch43Module implements IXposedHookLoadPackage {
     private static boolean sProfileApplied = false;
     private static int sAppliedW = 0;
     private static int sAppliedH = 0;
+    private static boolean sAppliedDpiScale = false;
+    private static String sAppliedFor = null;
 
     // ---- состояние фиксации поворота ----
-    /** Surface.ROTATION_270 — альбомная ориентация. */
-    private static final int ROTATION_LANDSCAPE = 3;
+    /** Surface.ROTATION_90 — альбомная ориентация, кнопки громкости сверху. */
+    private static final int ROTATION_90 = 1;
+    /** Surface.ROTATION_270 — альбомная ориентация, кнопки громкости снизу (по умолчанию). */
+    private static final int ROTATION_270 = 3;
     /** ROTATION_MODE_FIXED: 0 = авто, 1 = ручной (замороженный) режим. */
     private static final int ROTATION_MODE_FIXED = 1;
     private static boolean sRotationFixed = false;
+    private static int sRotationSide = ROTATION_270;
     private static int sPrevRotationMode = 0;
     private static int sPrevUserRotation = 0;
 
@@ -116,7 +127,7 @@ public final class Stretch43Module implements IXposedHookLoadPackage {
         sHandler = new Handler(Looper.getMainLooper());
 
         XposedBridge.log(TAG + "android " + Build.VERSION.RELEASE
-                + " (SDK " + Build.VERSION.SDK_INT + "), установка хуков v3.1");
+                + " (SDK " + Build.VERSION.SDK_INT + "), установка хуков v3.2");
 
         hookSetProjectionLocked(lpparam.classLoader);
         hookLogicalDisplayConfigure(lpparam.classLoader);
@@ -358,8 +369,12 @@ public final class Stretch43Module implements IXposedHookLoadPackage {
                 boolean want = cfg.enabled && inGame;
 
                 if (want) {
-                    if (!sProfileApplied || sAppliedW != cfg.w || sAppliedH != cfg.h) {
-                        applyProfile(cfg.w, cfg.h);
+                    GameProfile gp = cfg.profileFor(pkg);
+                    if (!sProfileApplied || sAppliedFor == null
+                            || !sAppliedFor.equals(pkg)
+                            || sAppliedW != gp.w || sAppliedH != gp.h
+                            || sAppliedDpiScale != gp.dpiScale) {
+                        applyProfile(pkg, gp.w, gp.h, gp.dpiScale);
                     }
                 } else if (sProfileApplied) {
                     restoreProfile();
@@ -368,8 +383,13 @@ public final class Stretch43Module implements IXposedHookLoadPackage {
                 // Фиксация поворота работает независимо от растяжения:
                 // нужна только отмеченная игра на экране и включённый флаг.
                 boolean wantFix = cfg.fixRotation && inGame;
-                if (wantFix && !sRotationFixed) {
-                    fixLandscapeRotation();
+                if (wantFix && (!sRotationFixed || sRotationSide != cfg.rotationSide)) {
+                    // смена стороны (90°/270°): снять прежнюю фиксацию и выставить новую
+                    if (sRotationFixed) {
+                        releaseLandscapeRotation();
+                    }
+                    sRotationSide = cfg.rotationSide;
+                    fixLandscapeRotation(cfg.rotationSide);
                 } else if (!wantFix && sRotationFixed) {
                     releaseLandscapeRotation();
                 }
@@ -384,7 +404,12 @@ public final class Stretch43Module implements IXposedHookLoadPackage {
         return XposedHelpers.callMethod(root, "getDisplayContent", 0);
     }
 
-    private static void applyProfile(int w, int h) {
+    /**
+     * Применяет профиль: разрешение w×h и плотность. При dpiScale = true
+     * density масштабируется пропорционально росту ширины (w / sBaseW),
+     * чтобы UI игры не мельчал на растянутом кадре.
+     */
+    private static void applyProfile(String pkg, int w, int h, boolean dpiScale) {
         try {
             Object dc = defaultDisplayContent();
             if (dc == null) {
@@ -397,14 +422,24 @@ public final class Stretch43Module implements IXposedHookLoadPackage {
                 sBaseXdpi = XposedHelpers.getFloatField(dc, "mBaseDisplayPhysicalXDpi");
                 sBaseYdpi = XposedHelpers.getFloatField(dc, "mBaseDisplayPhysicalYDpi");
             }
+            int effectiveDensity = sBaseDensity;
+            if (dpiScale && sBaseW > 0 && sBaseDensity > 0) {
+                effectiveDensity = Math.max(120, Math.round(sBaseDensity
+                        * ((float) w / sBaseW)));
+            }
             XposedHelpers.callMethod(dc, "updateBaseDisplayMetrics",
-                    w, h, sBaseDensity, sBaseXdpi, sBaseYdpi);
+                    w, h, effectiveDensity, sBaseXdpi, sBaseYdpi);
             XposedHelpers.callMethod(dc, "reconfigureDisplayLocked");
             sProfileApplied = true;
+            sAppliedFor = pkg;
             sAppliedW = w;
             sAppliedH = h;
+            sAppliedDpiScale = dpiScale;
             XposedBridge.log(TAG + "профиль включён: " + w + "x" + h
-                    + " для " + sTopPackage + " (было " + sBaseW + "x" + sBaseH + ")");
+                    + " @ " + effectiveDensity + " dpi"
+                    + (dpiScale ? " (пропорционально)" : "")
+                    + " для " + pkg + " (было " + sBaseW + "x" + sBaseH
+                    + " @ " + sBaseDensity + ")");
         } catch (Throwable t) {
             XposedBridge.log(TAG + "applyProfile: " + t);
         }
@@ -415,13 +450,22 @@ public final class Stretch43Module implements IXposedHookLoadPackage {
             Object dc = defaultDisplayContent();
             if (dc == null || sBaseW <= 0 || sBaseH <= 0) {
                 sProfileApplied = false;
+                sAppliedFor = null;
+                sAppliedW = 0;
+                sAppliedH = 0;
+                sAppliedDpiScale = false;
                 return;
             }
             XposedHelpers.callMethod(dc, "updateBaseDisplayMetrics",
                     sBaseW, sBaseH, sBaseDensity, sBaseXdpi, sBaseYdpi);
             XposedHelpers.callMethod(dc, "reconfigureDisplayLocked");
             sProfileApplied = false;
-            XposedBridge.log(TAG + "профиль выключен, возвращено " + sBaseW + "x" + sBaseH);
+            sAppliedFor = null;
+            sAppliedW = 0;
+            sAppliedH = 0;
+            sAppliedDpiScale = false;
+            XposedBridge.log(TAG + "профиль выключен, возвращено " + sBaseW + "x" + sBaseH
+                    + " @ " + sBaseDensity + " dpi");
         } catch (Throwable t) {
             XposedBridge.log(TAG + "restoreProfile: " + t);
         }
@@ -432,12 +476,12 @@ public final class Stretch43Module implements IXposedHookLoadPackage {
     // =====================================================================
 
     /**
-     * Переводит дисплей в ручной режим с поворотом 270° (альбомная).
-     * Сохраняет прежний режим/поворот для отката. Вызывается под
-     * глобальным локом WMS — так же, как WMS сам в
+     * Переводит дисплей в ручной режим с поворотом в альбомную сторону
+     * (90° или 270°). Сохраняет прежний режим/поворот для отката.
+     * Вызывается под глобальным локом WMS — так же, как WMS сам в
      * freezeDisplayRotation → DisplayContent#getDisplayRotation().
      */
-    private static void fixLandscapeRotation() {
+    private static void fixLandscapeRotation(int rotation) {
         try {
             Object dr = displayRotation();
             if (dr == null) {
@@ -448,9 +492,11 @@ public final class Stretch43Module implements IXposedHookLoadPackage {
             sPrevUserRotation = ((Number) XposedHelpers.callMethod(
                     dr, "getUserRotation")).intValue();
             XposedHelpers.callMethod(dr, "setUserRotation",
-                    ROTATION_MODE_FIXED, ROTATION_LANDSCAPE);
+                    ROTATION_MODE_FIXED, rotation);
             sRotationFixed = true;
-            XposedBridge.log(TAG + "поворот зафиксирован в альбомный (270°) для "
+            sRotationSide = rotation;
+            XposedBridge.log(TAG + "поворот зафиксирован в альбомный ("
+                    + (rotation == ROTATION_90 ? "90°" : "270°") + ") для "
                     + sTopPackage + " (было: mode=" + sPrevRotationMode
                     + ", rot=" + sPrevUserRotation + ")");
         } catch (Throwable t) {
@@ -596,23 +642,62 @@ public final class Stretch43Module implements IXposedHookLoadPackage {
                 + " (панель " + physicalW + "x" + physicalH + ", orientation=" + orientation + ")");
     }
 
+    /**
+     * Per-game профиль: w/h = 0 — использовать глобальное разрешение.
+     * dpiOverride = false — использовать глобальный флаг dpi_scale.
+     */
+    static final class GameProfile {
+        final int w;
+        final int h;
+        final boolean dpiScale;
+        final boolean dpiOverride;
+
+        GameProfile(int w, int h, boolean dpiScale, boolean dpiOverride) {
+            this.w = w;
+            this.h = h;
+            this.dpiScale = dpiScale;
+            this.dpiOverride = dpiOverride;
+        }
+    }
+
     /** Конфиг из приложения. */
     static final class Config {
-        static final Config EMPTY = new Config(
-                false, 1200, 1600, Collections.<String>emptySet(), false);
+        static final Config EMPTY = new Config(false, 1200, 1600,
+                Collections.<String>emptySet(), false, false, ROTATION_270,
+                Collections.<String, GameProfile>emptyMap());
 
         final boolean enabled;
         final int w;
         final int h;
         final Set<String> pkgs;
         final boolean fixRotation;
+        final boolean dpiScale;
+        final int rotationSide;
+        final Map<String, GameProfile> profiles;
 
-        Config(boolean enabled, int w, int h, Set<String> pkgs, boolean fixRotation) {
+        private Config(boolean enabled, int w, int h, Set<String> pkgs,
+                      boolean fixRotation, boolean dpiScale, int rotationSide,
+                      Map<String, GameProfile> profiles) {
             this.enabled = enabled;
             this.w = w;
             this.h = h;
             this.pkgs = pkgs;
             this.fixRotation = fixRotation;
+            this.dpiScale = dpiScale;
+            this.rotationSide = rotationSide;
+            this.profiles = profiles;
+        }
+
+        /** Профиль для пакета: per-game с фолбэком на глобальные w/h и dpi_scale. */
+        GameProfile profileFor(String pkg) {
+            GameProfile gp = profiles.get(pkg);
+            if (gp == null) {
+                return new GameProfile(w, h, dpiScale, false);
+            }
+            int gw = gp.w > 0 ? gp.w : w;
+            int gh = gp.h > 0 ? gp.h : h;
+            boolean gDpi = gp.dpiOverride ? gp.dpiScale : dpiScale;
+            return new GameProfile(gw, gh, gDpi, gp.dpiOverride);
         }
 
         static Config parse(String json) {
@@ -624,6 +709,11 @@ public final class Stretch43Module implements IXposedHookLoadPackage {
                 w = Math.max(200, Math.min(10000, w));
                 h = Math.max(200, Math.min(10000, h));
                 boolean fixRotation = o.optBoolean("fix_rotation", false);
+                boolean dpiScale = o.optBoolean("dpi_scale", false);
+                int rotationSide = o.optInt("rotation_side", ROTATION_270);
+                if (rotationSide != ROTATION_90 && rotationSide != ROTATION_270) {
+                    rotationSide = ROTATION_270;
+                }
                 Set<String> set = new HashSet<>();
                 JSONArray arr = o.optJSONArray("pkgs");
                 if (arr != null) {
@@ -634,7 +724,29 @@ public final class Stretch43Module implements IXposedHookLoadPackage {
                         }
                     }
                 }
-                return new Config(enabled, w, h, set, fixRotation);
+                Map<String, GameProfile> profiles = new HashMap<>();
+                JSONObject profObj = o.optJSONObject("profiles");
+                if (profObj != null) {
+                    java.util.Iterator<String> it = profObj.keys();
+                    while (it.hasNext()) {
+                        String p = it.next();
+                        JSONObject po = profObj.optJSONObject(p);
+                        if (po == null) {
+                            continue;
+                        }
+                        int gw = po.optInt("w", 0);
+                        int gh = po.optInt("h", 0);
+                        gw = Math.max(0, Math.min(10000, gw));
+                        gh = Math.max(0, Math.min(10000, gh));
+                        boolean gDpi = po.optBoolean("dpi", dpiScale);
+                        boolean dpiOverride = po.has("dpi");
+                        if (gw > 0 || gh > 0 || dpiOverride) {
+                            profiles.put(p, new GameProfile(gw, gh, gDpi, dpiOverride));
+                        }
+                    }
+                }
+                return new Config(enabled, w, h, set, fixRotation, dpiScale,
+                        rotationSide, profiles);
             } catch (Throwable t) {
                 return EMPTY;
             }

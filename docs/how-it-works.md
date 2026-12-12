@@ -50,7 +50,7 @@
 (`WindowManagerService.mGlobalLock`) вызывается:
 
 ```java
-displayContent.updateBaseDisplayMetrics(w, h, baseDensity, baseXdpi, baseYdpi);
+displayContent.updateBaseDisplayMetrics(w, h, density, baseXdpi, baseYdpi);
 displayContent.reconfigureDisplayLocked();
 ```
 
@@ -58,6 +58,41 @@ displayContent.reconfigureDisplayLocked();
 `mBaseDisplayWidth`, `mBaseDisplayHeight`, `mBaseDisplayDensity`,
 `mBaseDisplayPhysicalXDpi`, `mBaseDisplayPhysicalYDpi`. При выходе из игры они
 возвращаются.
+
+### Per-game профили и подгонка DPI
+
+Каждой игре из списка можно задать своё разрешение и/или DPI в секции
+«РАЗРЕШЕНИЕ ДЛЯ ЭТОЙ ИГРЫ» (открывается у отмеченной игры): пресеты
+«Глобальное» / 4:3 / 16:9 / 16:10 и переключатель DPI
+(«как глоб. / вкл / выкл»). Конфиг хранит объект `profiles`:
+
+```json
+"profiles": {
+  "com.netease.newspike": { "w": 1200, "h": 1600, "dpi": true },
+  "com.proxima.dfm":      { "w": 0, "h": 0, "dpi": false }
+}
+```
+
+Поля опциональные; отсутствующее — фолбэк на глобальное. В модуле
+`Config.profileFor(pkg)` объединяет per-game и глобальные `w/h` и флаг
+`dpi_scale`.
+
+**Подгонка DPI пропорционально** (`dpi_scale`, глобальный тумблер или
+per-game переключатель): чтобы UI игры не мельчал на растянутом кадре,
+`density` масштабируется в той же пропорции, в которой растёт ширина:
+
+```java
+density = dpiScale ? round(baseDensity × w / baseW) : baseDensity;
+```
+
+На 720×1600 @ 320 dpi профиль 1200×1600 с `dpi_scale` даст
+`round(320 × 1200 / 720) = 533` dpi. `xdpi`/`ydpi` (физические) не
+меняются. Откат всегда возвращает `baseDensity`.
+
+Модуль отслеживает, для какого пакета и с каким DPI-флагом применён
+профиль (`sAppliedFor`, `sAppliedDpiScale`), поэтому смена игры с
+различными per-game профилями перезапускает применение, а не пропускает
+его (ранее сравнивались только w/h).
 
 **Почему не `setForcedSize`.** `DisplayContent#setForcedSize` — это путь
 команды `wm size`, но в конце он вызывает
@@ -75,7 +110,10 @@ displayContent.reconfigureDisplayLocked();
 
 Пока игра из списка на переднем плане, дисплей можно принудительно перевести
 в альбомную ориентацию (тумблер «Ориентация экрана → Альбомная при игре»,
-ключ JSON `fix_rotation`, по умолчанию выключен):
+ключ JSON `fix_rotation`, по умолчанию выключен). Сторона альбомной выбирается
+пресетами «90°» / «270°» в приложении (ключ `rotation_side`, значения
+`1` / `3` — `Surface.ROTATION_90` / `ROTATION_270`, по умолчанию `3`):
+90° — кнопки громкости сверху, 270° — кнопки громкости снизу.
 
 ```java
 DisplayContent dc = ...;                       // дисплей 0
@@ -84,6 +122,10 @@ int prevMode = dr.getUserRotationMode();       // 0 = авто, 1 = ручной
 int prevRot  = dr.getUserRotation();          // 0…3
 dr.setUserRotation(1, 3);                      // ручной режим + 270° (альбомная)
 ```
+
+Смена стороны на лету (при включённом `fix_rotation` и игре на переднем
+плане) снимает и заново ставит фиксацию, сохраняя прежний
+режим/поворот для отката.
 
 - `setUserRotation` вызывается под тем же глобальным локом
   (`WindowManagerService.mGlobalLock`), что и штатный
@@ -124,14 +166,24 @@ read-only `ContentProvider`:
   "w": 1200,
   "h": 1600,
   "fix_rotation": true,
-  "pkgs": ["com.netease.newspike", "com.proxima.dfm"]
+  "dpi_scale": false,
+  "rotation_side": 3,
+  "pkgs": ["com.netease.newspike", "com.proxima.dfm"],
+  "profiles": {
+    "com.netease.newspike": { "w": 1200, "h": 1600, "dpi": true }
+  }
 }
 ```
 
 `w`/`h` — **портретная база**, как у `wm size`. Значения ограничиваются
-диапазоном 200…10000. `fix_rotation` (по умолчанию `false`) включает
-фиксацию дисплея в альбомную ориентацию, пока игра из `pkgs` на
-переднем плане (раздел 3).
+диапазоном 200…10000. Ключи:
+
+| Ключ | По умолчанию | Описание |
+|---|---|---|
+| `fix_rotation` | `false` | Фиксация дисплея в альбомную ориентацию, пока игра из `pkgs` на переднем плане (раздел 3). |
+| `dpi_scale` | `false` | Глобальная подгонка DPI пропорционально ширине (раздел 2). |
+| `rotation_side` | `3` | Сторона альбомной: `1` = 90°, `3` = 270°. |
+| `profiles` | — | Per-game профили: объект `{ "пакет": { "w", "h", "dpi" } }`, поля опциональные, отсутствующее — фолбэк на глобальные (раздел 2). |
 
 ## 5. Потоки и блокировки
 

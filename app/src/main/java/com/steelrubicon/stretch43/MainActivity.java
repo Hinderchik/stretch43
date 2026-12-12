@@ -71,6 +71,7 @@ public class MainActivity extends Activity {
 
     private Switch swEnabled;
     private Switch swFixRotation;
+    private Switch swDpiScale;
     private EditText etW;
     private EditText etH;
     private EditText etSearch;
@@ -78,14 +79,18 @@ public class MainActivity extends Activity {
     private TextView tvRatio;
     private TextView tvSelectedCount;
     private LinearLayout gamesContainer;
+    private LinearLayout rotSideRow;
     private final List<Chip> chips = new ArrayList<>();
 
     private final List<AppEntry> apps = new ArrayList<>();
     private final Set<String> selected = new HashSet<>();
     private final List<Row> rows = new ArrayList<>();
+    /** Per-game профили: разрешение / DPI, либо «как глобальное» (null). */
+    private final Map<String, RowProfile> rowProfiles = new LinkedHashMap<>();
 
     private int panelW = 720;
     private int panelH = 1600;
+    private int rotationSide = 3; // Surface.ROTATION_270 (по умолчанию)
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -194,7 +199,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView version = new TextView(this);
-        version.setText("3.1");
+        version.setText("3.2");
         version.setTextSize(11);
         version.setTextColor(TEXT_MUTED);
         version.setGravity(Gravity.CENTER);
@@ -270,7 +275,65 @@ public class MainActivity extends Activity {
         row.addView(swFixRotation);
 
         card.addView(row);
+        card.addView(space(12));
+
+        TextView sl = sectionLabel("СТОРОНА АЛЬБОМНОЙ");
+        card.addView(sl);
+        card.addView(space(8));
+
+        rotSideRow = new LinearLayout(this);
+        rotSideRow.setOrientation(LinearLayout.HORIZONTAL);
+        addSidePreset(rotSideRow, "90°", 1);
+        addSidePreset(rotSideRow, "270°", 3);
+        card.addView(rotSideRow);
+
+        TextView s2 = new TextView(this);
+        s2.setText("90° — кнопки громкости сверху, 270° — кнопки громкости снизу (по умолчанию)");
+        s2.setTextSize(11);
+        s2.setTextColor(TEXT_MUTED);
+        s2.setPadding(0, dp(8), 0, 0);
+        card.addView(s2);
+
+        updateSideChips();
         return card;
+    }
+
+    private final List<Chip> sideChips = new ArrayList<>();
+
+    private void addSidePreset(LinearLayout parent, String label, final int rot) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        if (parent.getChildCount() > 0) {
+            lp.leftMargin = dp(6);
+        }
+        final TextView chip = new TextView(this);
+        chip.setText(label);
+        chip.setTextSize(13);
+        chip.setTypeface(Typeface.DEFAULT_BOLD);
+        chip.setGravity(Gravity.CENTER);
+        chip.setPadding(dp(4), dp(10), dp(4), dp(10));
+        chip.setTextColor(TEXT_SECONDARY);
+        chip.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF),
+                rounded(0x00000000, 10, 1, CARD_STROKE), null));
+        chip.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                rotationSide = rot;
+                updateSideChips();
+            }
+        });
+        parent.addView(chip, lp);
+        sideChips.add(new Chip(chip, 0, rot));
+    }
+
+    private void updateSideChips() {
+        for (Chip c : sideChips) {
+            boolean active = c.ah == rotationSide;
+            c.view.setTextColor(active ? ACCENT_INK : TEXT_SECONDARY);
+            c.view.setBackground(active
+                    ? rounded(ACCENT, 10, 0, 0)
+                    : rounded(0x00000000, 10, 1, CARD_STROKE));
+        }
     }
 
     private View buildResolutionCard() {
@@ -327,6 +390,35 @@ public class MainActivity extends Activity {
         previewRow.addView(tvRatio);
 
         card.addView(previewRow);
+
+        LinearLayout dpiRow = new LinearLayout(this);
+        dpiRow.setOrientation(LinearLayout.HORIZONTAL);
+        dpiRow.setGravity(Gravity.CENTER_VERTICAL);
+        dpiRow.setPadding(0, dp(14), 0, 0);
+
+        LinearLayout dpiText = new LinearLayout(this);
+        dpiText.setOrientation(LinearLayout.VERTICAL);
+        TextView dt = new TextView(this);
+        dt.setText("Подгонять DPI пропорционально");
+        dt.setTextSize(15);
+        dt.setTextColor(TEXT_PRIMARY);
+        dpiText.addView(dt);
+        TextView ds = new TextView(this);
+        ds.setText("Плотность растёт вместе с шириной — UI игры не мельчает на растянутом кадре");
+        ds.setTextSize(12);
+        ds.setTextColor(TEXT_SECONDARY);
+        ds.setPadding(0, dp(3), dp(12), 0);
+        dpiText.addView(ds);
+        dpiRow.addView(dpiText, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        swDpiScale = new Switch(this);
+        swDpiScale.setShowText(false);
+        swDpiScale.setThumbTintList(ColorStateList.valueOf(ACCENT));
+        swDpiScale.setTrackTintList(ColorStateList.valueOf(0xFF3A4552));
+        dpiRow.addView(swDpiScale);
+
+        card.addView(dpiRow);
 
         TextWatcher watcher = new TextWatcher() {
             @Override
@@ -662,13 +754,44 @@ public class MainActivity extends Activity {
             }
             swEnabled.setChecked(enabled);
             swFixRotation.setChecked(o.optBoolean("fix_rotation", false));
+            swDpiScale.setChecked(o.optBoolean("dpi_scale", false));
+            rotationSide = o.optInt("rotation_side", 3);
+            if (rotationSide != 1) {
+                rotationSide = 3;
+            }
             etW.setText(String.valueOf(w));
             etH.setText(String.valueOf(h));
+
+            JSONObject profObj = o.optJSONObject("profiles");
+            if (profObj != null) {
+                java.util.Iterator<String> it = profObj.keys();
+                while (it.hasNext()) {
+                    String p = it.next();
+                    JSONObject po = profObj.optJSONObject(p);
+                    if (po == null) {
+                        continue;
+                    }
+                    RowProfile rp = rowProfiles.get(p);
+                    if (rp == null) {
+                        rp = new RowProfile();
+                        rowProfiles.put(p, rp);
+                    }
+                    int gw = po.optInt("w", 0);
+                    int gh = po.optInt("h", 0);
+                    gw = Math.max(0, Math.min(10000, gw));
+                    gh = Math.max(0, Math.min(10000, gh));
+                    rp.w = gw;
+                    rp.h = gh;
+                    rp.dpi = po.has("dpi") ? Boolean.valueOf(po.optBoolean("dpi")) : null;
+                }
+            }
+
             for (Row row : rows) {
                 row.refresh();
             }
             updateSelectedCount();
             updatePreview();
+            updateSideChips();
         } catch (Throwable t) {
             // первый запуск
         }
@@ -686,6 +809,8 @@ public class MainActivity extends Activity {
             JSONObject o = new JSONObject();
             o.put("enabled", swEnabled.isChecked());
             o.put("fix_rotation", swFixRotation.isChecked());
+            o.put("dpi_scale", swDpiScale.isChecked());
+            o.put("rotation_side", rotationSide);
             o.put("w", w);
             o.put("h", h);
             JSONArray arr = new JSONArray();
@@ -693,6 +818,26 @@ public class MainActivity extends Activity {
                 arr.put(pkg);
             }
             o.put("pkgs", arr);
+
+            JSONObject profObj = new JSONObject();
+            for (Row row : rows) {
+                if (!selected.contains(row.entry.pkg) || row.profile.isDefault()) {
+                    continue;
+                }
+                JSONObject po = new JSONObject();
+                if (row.profile.w > 0) {
+                    po.put("w", row.profile.w);
+                }
+                if (row.profile.h > 0) {
+                    po.put("h", row.profile.h);
+                }
+                if (row.profile.dpi != null) {
+                    po.put("dpi", row.profile.dpi);
+                }
+                profObj.put(row.entry.pkg, po);
+            }
+            o.put("profiles", profObj);
+
             prefs.edit().putString(ConfigProvider.KEY, o.toString()).apply();
             try {
                 getContentResolver().notifyChange(
@@ -802,22 +947,34 @@ public class MainActivity extends Activity {
 
     private final class Row {
         final AppEntry entry;
-        final LinearLayout view;
+        final RowProfile profile;
+        LinearLayout view;
+        final LinearLayout profilePanel;
         final TextView indicator;
         final TextView name;
         final TextView pkg;
+        final List<Chip> chips = new ArrayList<>();
 
         Row(AppEntry entry) {
             this.entry = entry;
+            RowProfile p = rowProfiles.get(entry.pkg);
+            if (p == null) {
+                p = new RowProfile();
+                rowProfiles.put(entry.pkg, p);
+            }
+            this.profile = p;
 
             view = new LinearLayout(MainActivity.this);
-            view.setOrientation(LinearLayout.HORIZONTAL);
-            view.setGravity(Gravity.CENTER_VERTICAL);
-            view.setPadding(dp(10), dp(9), dp(10), dp(9));
-            view.setBackground(new RippleDrawable(
+            view.setOrientation(LinearLayout.VERTICAL);
+
+            LinearLayout row = new LinearLayout(MainActivity.this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(10), dp(9), dp(10), dp(9));
+            row.setBackground(new RippleDrawable(
                     ColorStateList.valueOf(0x22FFFFFF),
                     rounded(0x00000000, 12, 0, 0), null));
-            view.setOnClickListener(new View.OnClickListener() {
+            row.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
                     toggle(Row.this.entry, Row.this);
@@ -836,7 +993,7 @@ public class MainActivity extends Activity {
             }
             LinearLayout.LayoutParams lpIcon = new LinearLayout.LayoutParams(dp(34), dp(34));
             lpIcon.rightMargin = dp(12);
-            view.addView(icon, lpIcon);
+            row.addView(icon, lpIcon);
 
             LinearLayout text = new LinearLayout(MainActivity.this);
             text.setOrientation(LinearLayout.VERTICAL);
@@ -856,10 +1013,158 @@ public class MainActivity extends Activity {
             pkg.setPadding(0, dp(2), 0, 0);
             text.addView(pkg);
 
-            view.addView(text, new LinearLayout.LayoutParams(0,
+            row.addView(text, new LinearLayout.LayoutParams(0,
                     ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            view.addView(indicator, lpInd);
+            row.addView(indicator, lpInd);
+            view.addView(row);
+
+            profilePanel = buildProfilePanel();
+            profilePanel.setVisibility(View.GONE);
+            view.addView(profilePanel);
+
             refresh();
+        }
+
+        /** Раскрывающаяся секция профиля: пресеты разрешения + сброс. */
+        private LinearLayout buildProfilePanel() {
+            LinearLayout panel = new LinearLayout(MainActivity.this);
+            panel.setOrientation(LinearLayout.VERTICAL);
+            panel.setPadding(dp(14), dp(4), dp(14), dp(10));
+            panel.setBackground(rounded(0x0AFFFFFF, 10, 0, 0));
+
+            TextView label = new TextView(MainActivity.this);
+            label.setText("РАЗРЕШЕНИЕ ДЛЯ ЭТОЙ ИГРЫ");
+            label.setTextSize(10);
+            label.setLetterSpacing(0.14f);
+            label.setTypeface(Typeface.DEFAULT_BOLD);
+            label.setTextColor(TEXT_MUTED);
+            panel.addView(label);
+            panel.addView(space(6));
+
+            LinearLayout chipsRow = new LinearLayout(MainActivity.this);
+            chipsRow.setOrientation(LinearLayout.HORIZONTAL);
+            addProfilePreset(chipsRow, "Глобальное", 0, 0);
+            addProfilePreset(chipsRow, "4:3", 4, 3);
+            addProfilePreset(chipsRow, "16:9", 16, 9);
+            addProfilePreset(chipsRow, "16:10", 16, 10);
+            panel.addView(chipsRow);
+
+            TextView dpiLabel = new TextView(MainActivity.this);
+            dpiLabel.setText("DPI ПРОПОРЦИОНАЛЬНО");
+            dpiLabel.setTextSize(10);
+            dpiLabel.setLetterSpacing(0.14f);
+            dpiLabel.setTypeface(Typeface.DEFAULT_BOLD);
+            dpiLabel.setTextColor(TEXT_MUTED);
+            dpiLabel.setPadding(0, dp(10), 0, dp(6));
+            panel.addView(dpiLabel);
+
+            LinearLayout dpiRow = new LinearLayout(MainActivity.this);
+            dpiRow.setOrientation(LinearLayout.HORIZONTAL);
+            addDpiChip(dpiRow, "как глоб.", null);
+            addDpiChip(dpiRow, "вкл", Boolean.TRUE);
+            addDpiChip(dpiRow, "выкл", Boolean.FALSE);
+            panel.addView(dpiRow);
+
+            refreshProfileChips();
+            return panel;
+        }
+
+        private final List<Chip> dpiChips = new ArrayList<>();
+
+        private void addDpiChip(LinearLayout parent, String lbl,
+                                final Boolean val) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (parent.getChildCount() > 0) {
+                lp.leftMargin = dp(5);
+            }
+            final TextView chip = new TextView(MainActivity.this);
+            chip.setText(lbl);
+            chip.setTextSize(11);
+            chip.setTypeface(Typeface.DEFAULT_BOLD);
+            chip.setGravity(Gravity.CENTER);
+            chip.setPadding(dp(3), dp(7), dp(3), dp(7));
+            chip.setTextColor(TEXT_SECONDARY);
+            chip.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF),
+                    rounded(0x00000000, 9, 1, CARD_STROKE), null));
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    profile.dpi = val;
+                    refreshProfileChips();
+                }
+            });
+            parent.addView(chip, lp);
+            dpiChips.add(new Chip(chip, val == null ? 0 : (val ? 1 : -1), 0));
+        }
+
+        private void refreshDpiChips() {
+            for (Chip c : dpiChips) {
+                boolean active;
+                if (profile.dpi == null) {
+                    active = c.aw == 0;
+                } else {
+                    active = profile.dpi ? c.aw == 1 : c.aw == -1;
+                }
+                c.view.setTextColor(active ? ACCENT_INK : TEXT_SECONDARY);
+                c.view.setBackground(active
+                        ? rounded(ACCENT, 9, 0, 0)
+                        : rounded(0x00000000, 9, 1, CARD_STROKE));
+            }
+        }
+
+        private void addProfilePreset(LinearLayout parent, String lbl,
+                                      final int aw, final int ah) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (parent.getChildCount() > 0) {
+                lp.leftMargin = dp(5);
+            }
+            final TextView chip = new TextView(MainActivity.this);
+            chip.setText(lbl);
+            chip.setTextSize(11);
+            chip.setTypeface(Typeface.DEFAULT_BOLD);
+            chip.setGravity(Gravity.CENTER);
+            chip.setPadding(dp(3), dp(8), dp(3), dp(8));
+            chip.setTextColor(TEXT_SECONDARY);
+            chip.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF),
+                    rounded(0x00000000, 9, 1, CARD_STROKE), null));
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (aw == 0 && ah == 0) {
+                        profile.clear();
+                    } else {
+                        int longSide = Math.max(panelW, panelH);
+                        int baseW = Math.max(200, Math.round(longSide
+                                * (float) Math.min(aw, ah) / Math.max(aw, ah)));
+                        profile.w = baseW;
+                        profile.h = longSide;
+                    }
+                    refreshProfileChips();
+                }
+            });
+            parent.addView(chip, lp);
+            chips.add(new Chip(chip, aw, ah));
+        }
+
+        private void refreshProfileChips() {
+            for (Chip c : chips) {
+                boolean active;
+                if (c.aw == 0 && c.ah == 0) {
+                    active = profile.w == 0 && profile.h == 0;
+                } else {
+                    int longSide = Math.max(panelW, panelH);
+                    int expectW = Math.max(200, Math.round(longSide
+                            * (float) Math.min(c.aw, c.ah) / Math.max(c.aw, c.ah)));
+                    active = profile.w == expectW && profile.h == longSide;
+                }
+                c.view.setTextColor(active ? ACCENT_INK : TEXT_SECONDARY);
+                c.view.setBackground(active
+                        ? rounded(ACCENT, 9, 0, 0)
+                        : rounded(0x00000000, 9, 1, CARD_STROKE));
+            }
+            refreshDpiChips();
         }
 
         void refresh() {
@@ -872,6 +1177,8 @@ public class MainActivity extends Activity {
             indicator.setTextSize(14);
             indicator.setTypeface(Typeface.DEFAULT_BOLD);
             name.setTextColor(on ? TEXT_PRIMARY : 0xFFD7DCE2);
+            profilePanel.setVisibility(on ? View.VISIBLE : View.GONE);
+            refreshProfileChips();
         }
     }
 
@@ -884,6 +1191,23 @@ public class MainActivity extends Activity {
             this.view = view;
             this.aw = aw;
             this.ah = ah;
+        }
+    }
+
+    /** Per-game профиль строки игры: w/h = 0 — «как глобальное», dpi — null. */
+    private static final class RowProfile {
+        int w;
+        int h;
+        Boolean dpi;
+
+        void clear() {
+            w = 0;
+            h = 0;
+            dpi = null;
+        }
+
+        boolean isDefault() {
+            return w == 0 && h == 0 && dpi == null;
         }
     }
 }
